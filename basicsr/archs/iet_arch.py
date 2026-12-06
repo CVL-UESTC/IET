@@ -13,7 +13,7 @@ import torch.utils.checkpoint as checkpoint
 import torch.nn.functional as F
 from basicsr.archs.arch_util import to_2tuple, trunc_normal_
 from fairscale.nn import checkpoint_wrapper
-from natten.functional import na2d_qk, na2d_av, na2d
+from natten.functional import libnatten, na2d_av
 from torch.autograd import Function
 from torch.autograd.function import once_differentiable
 from basicsr.utils.registry import ARCH_REGISTRY
@@ -276,6 +276,48 @@ def get_local_indices(h, w, r, dilation=1, device='cuda'):
     return result.to(torch.int32)
 
 
+class PackedNeighborhoodQK(Function):
+    """Write the two neighborhood QK maps into one attention tensor."""
+
+    @staticmethod
+    def forward(ctx, query, key, local_range, sparse_range, dilation):
+        query, key = query.contiguous(), key.contiguous()
+        local_width = local_range ** 2
+        attention = query.new_empty((*query.shape[:-1], local_width + sparse_range ** 2))
+        local_kernel = (local_range, local_range)
+        sparse_kernel = (sparse_range, sparse_range)
+        sparse_dilation = (dilation, dilation)
+        libnatten.na2d_qk_forward(
+            attention[..., :local_width], query, key, None, local_kernel, (1, 1), (False, False),
+        )
+        libnatten.na2d_qk_forward(
+            attention[..., local_width:], query, key, None, sparse_kernel, sparse_dilation, (False, False),
+        )
+        ctx.save_for_backward(query, key)
+        ctx.local_width = local_width
+        ctx.local_kernel = local_kernel
+        ctx.sparse_kernel = sparse_kernel
+        ctx.sparse_dilation = sparse_dilation
+        return attention
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_attention):
+        query, key = ctx.saved_tensors
+        grad_attention = grad_attention.contiguous()
+        grad_query, grad_key = torch.empty_like(query), torch.empty_like(key)
+        grad_sparse_query, grad_sparse_key = torch.empty_like(query), torch.empty_like(key)
+        libnatten.na2d_qk_backward(
+            grad_query, grad_key, None, grad_attention[..., :ctx.local_width],
+            query, key, ctx.local_kernel, (1, 1), (False, False),
+        )
+        libnatten.na2d_qk_backward(
+            grad_sparse_query, grad_sparse_key, None, grad_attention[..., ctx.local_width:],
+            query, key, ctx.sparse_kernel, ctx.sparse_dilation, (False, False),
+        )
+        return grad_query.add_(grad_sparse_query), grad_key.add_(grad_sparse_key), None, None, None
+
+
 class IEA(nn.Module):
     r"""
     Shifted Window-based Multi-head Self-Attention
@@ -330,8 +372,7 @@ class IEA(nn.Module):
         Args:
             attn: Tensor of shape (b, h, H, W, ws^2)
 
-        Returns:
-            attn: The modified original tensor or a new tensor, depending on training mode.
+        The bias is added in place to the local view of packed attention.
         """
         b, h, H, W, ws2 = attn.shape
 
@@ -345,11 +386,7 @@ class IEA(nn.Module):
 
         bias = self.relative_position_bias[:, None, None, :]
 
-        if self.training:
-            attn = attn.clone()
         attn[:, :, h_start:h_end, w_start:w_end, :] += bias
-
-        return attn
 
     def forward(self, qkv, v_lepe, params, x_size):
         r"""
@@ -373,14 +410,11 @@ class IEA(nn.Module):
             q, k, v = qkv[0], qkv[1], qkv[2]  # make torchscript happy (cannot use tensor as tuple)
             q = q * self.scale  # b, head, h, w, c
 
-            attn_dense = na2d_qk(q, k, kernel_size=self.local_range, dilation=1)
-            attn_sparse = na2d_qk(q, k, kernel_size=self.sparse_range, dilation=self.dilation).reshape(b*self.num_heads, h*w, sr2)  # (B*H, N, r2*r2)
-
+            attn = PackedNeighborhoodQK.apply(q, k, self.local_range, self.sparse_range, self.dilation)
             if hasattr(self, 'relative_position_bias'):
-                attn_dense = self.add_relative_position_bias(attn_dense).reshape(b * self.num_heads, h*w, lr2)  # (B*H, N, r1*r1)
-            attn_sparse.masked_fill_(params['mask'].unsqueeze(0).expand(b * self.num_heads, -1, -1), float('-inf'))
-
-            attn = torch.cat([attn_dense, attn_sparse], dim=-1)  # (B*H, N, r1^2 + r2^2)
+                self.add_relative_position_bias(attn[..., :lr2])
+            attn[..., lr2:].masked_fill_(params['mask'].view(1, 1, h, w, sr2), float('-inf'))
+            attn = attn.view(b * self.num_heads, n, lr2 + sr2)
 
         else:
             qkv = qkv.reshape(b, n, 3, self.num_heads, c // self.num_heads).permute(2, 0, 3, 1, 4)
@@ -408,6 +442,10 @@ class IEA(nn.Module):
                 denom = attn.sum(dim=-1, keepdim=True).add_(self.eps)
                 attn.div_(denom)
 
+        # The previous probabilities are no longer needed once the cascade is applied.
+        # Drop the reference before top-k allocates its values and indices.
+        params.pop('attn', None)
+
         # prune
         if self.topk_focus < topk:
             params['idx'] = params['idx'] if params['idx'] is not None else torch.cat([params['idx_dense'], params['idx_sparse']], dim=-1).unsqueeze(0).expand(b * self.num_heads, -1 , -1)  # (B*H, N, r1^2 + r2^2)
@@ -419,8 +457,14 @@ class IEA(nn.Module):
         # reconstruct
         if self.topk_focus == lr2 + sr2:
             attn = attn.view(b, self.num_heads, h, w, lr2 + sr2)
-            x_dense = na2d_av(attn[..., :lr2].contiguous(), v, kernel_size=self.local_range, dilation=1).permute(0, 2, 3, 1, 4).reshape(b, n, c)
-            x_sparse = na2d_av(attn[..., lr2:].contiguous(), v, kernel_size=self.sparse_range, dilation=self.dilation).permute(0, 2, 3, 1, 4).reshape(b, n, c)
+            v = v.contiguous()
+            local_attn, sparse_attn = attn.split((lr2, sr2), dim=-1)
+            if torch.is_grad_enabled():
+                # NATTEN's AV backward expects contiguous attention rows.
+                local_attn = local_attn.contiguous()
+                sparse_attn = sparse_attn.contiguous()
+            x_dense = na2d_av(local_attn, v, kernel_size=self.local_range, dilation=1).permute(0, 2, 3, 1, 4).reshape(b, n, c)
+            x_sparse = na2d_av(sparse_attn, v, kernel_size=self.sparse_range, dilation=self.dilation).permute(0, 2, 3, 1, 4).reshape(b, n, c)
             x = x_dense + x_sparse
         else:
             v = v.reshape(b * self.num_heads, n, c // self.num_heads)

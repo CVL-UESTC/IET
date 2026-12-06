@@ -56,7 +56,7 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
 
 3. **Install [Neighborhood Attention](https://natten.org/install/):**
 
-   Make sure to install the older version 0.17.5 or lower, as the new version no longer supports obtaining the attention map.
+   Use NATTEN 0.17.5 for the packed neighborhood attention buffers.
    You can also use the .whl file provided [here](https://drive.google.com/drive/folders/1jAy1gQ31SdhwkU34b3VcUqQB7QH1hE8i?usp=sharing)
   
    ```bash
