@@ -6,7 +6,6 @@ Arxiv: 'https://arxiv.org/abs/2601.08341'
 '''
 
 import math
-import os
 import numpy as np
 import torch
 import torch.nn as nn
@@ -277,39 +276,6 @@ def get_local_indices(h, w, r, dilation=1, device='cuda'):
     return result.to(torch.int32)
 
 
-def merge_and_pad(idx: torch.LongTensor, prop_idx: torch.LongTensor, K3: int):
-    """
-    Merge idx and prop_idx, deduplicate them, and keep at most K3 unique values.
-    Args:
-        idx:      (B, N, K1)
-        prop_idx: (B, N, K2)
-    Returns:
-        new_idx:  (B, N, K3)
-    """
-    B, N, K1 = idx.shape
-    K2 = prop_idx.shape[2]
-    K = K1 + K2
-
-    # Merge and reshape to (B*N, K).
-    combined = torch.cat([idx, prop_idx], dim=-1).reshape(B * N, K)
-
-    # Sort before deduplication.
-    sorted_vals = combined.sort(dim=1)[0]
-
-    uniq_mask = torch.ones_like(sorted_vals, dtype=torch.bool)
-    uniq_mask[:, 1:] = sorted_vals[:, 1:] != sorted_vals[:, :-1]
-
-    # Build the deduplicated unique elements.
-    sorted_vals = sorted_vals.to(torch.int32)
-    positions = torch.cumsum(uniq_mask, dim=1, dtype=torch.long) - 1
-    uniq_vals = torch.full_like(sorted_vals, -1, dtype=torch.int32)
-    uniq_vals.scatter_(1, positions, sorted_vals)
-
-    # Take the first K3 unique elements.
-    return uniq_vals[:, :K3].view(B, N, K3)
-
-
-
 class IEA(nn.Module):
     r"""
     Shifted Window-based Multi-head Self-Attention
@@ -434,12 +400,11 @@ class IEA(nn.Module):
 
         # cascaded relationship
         if not self.is_first or self.block_idx in self.progressive_layer:
-            if self.training:
+            if self.training or torch.is_grad_enabled():
                 attn = attn * params['attn']
                 attn = (attn+self.eps) / (attn.sum(dim=-1, keepdim=True) + self.eps)
             else:
-                attn.mul_(params['attn'])
-                attn.add_(self.eps)
+                smm_cuda.IET_cascade_multiply_add_cuda(attn, params['attn'].contiguous(), self.eps)
                 denom = attn.sum(dim=-1, keepdim=True).add_(self.eps)
                 attn.div_(denom)
 
@@ -462,7 +427,11 @@ class IEA(nn.Module):
             if v.dtype != attn.dtype:
                 v = v.to(attn.dtype)
             smm_index = params['idx'].int().contiguous()
-            x = (SMM_AmV.apply(attn, v, smm_index).view(b, self.num_heads, n, c // self.num_heads)).transpose(1, 2).reshape(b, n, c)
+            if not self.training and not torch.is_grad_enabled():
+                x = smm_cuda.IET_AmV_forward_cuda(attn.contiguous(), v, smm_index, self.num_heads)
+            else:
+                x = SMM_AmV.apply(attn, v, smm_index)
+                x = x.view(b, self.num_heads, n, c // self.num_heads).transpose(1, 2).reshape(b, n, c)
         x = self.proj(x + v_lepe)
 
         # propagation
@@ -470,13 +439,10 @@ class IEA(nn.Module):
             with torch.no_grad():
                 _, topk_prop_1_idx = torch.topk(params['attn'], k=self.topk_prop_1, dim=-1, largest=True, sorted=True)  # b*h, n, topk_prop_1
                 topk_prop_1_idx = torch.gather(params['idx'], dim=2, index=topk_prop_1_idx)  # (b*h, n, topk_prop_1)
-                idx_topk2 = topk_prop_1_idx[..., :self.topk_prop_2]  # (b*h, n, topk_prop_2)
-
-                prop_idx = torch.gather(idx_topk2.unsqueeze(2).expand(-1, -1, self.topk_prop_1, -1), dim=1,
-                                        index=topk_prop_1_idx.long().unsqueeze(-1).expand(-1, -1, -1, self.topk_prop_2))  # b*h, n, k1, k2
-                prop_idx = prop_idx.view(b * self.num_heads, n, self.topk_prop_1 * self.topk_prop_2)  # b*h, n, k1*k2
-
-                params['idx'] = merge_and_pad(params['idx'], prop_idx, self.topk_focus + self.topk_prop_3)
+                kout = self.topk_focus + self.topk_prop_3
+                params['idx'] = smm_cuda.IET_propagate_candidates_cuda(
+                    params['idx'].contiguous(), topk_prop_1_idx, self.topk_prop_2, kout,
+                )
 
         #ffn
         if self.block_idx > 5:

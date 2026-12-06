@@ -5,6 +5,8 @@
 #include <torch/extension.h>
 #include <vector>
 
+#include "iet_neighbors.cuh"
+
 template <typename scalar_t>
 __device__ __forceinline__ float smm_to_float(scalar_t value);
 
@@ -30,6 +32,8 @@ template <>
 __device__ __forceinline__ __half smm_from_float<__half>(float value) {
     return __float2half(value);
 }
+
+#include "iet_inference.cuh"
 
 template <typename scalar_t>
 __global__ void SMM_QmK_forward_v2_kernel(
@@ -66,34 +70,6 @@ __global__ void SMM_QmK_forward_v2_kernel(
             logits[base + candidate] = smm_from_float<scalar_t>(
                 key_row >= 0 && key_row < key_rows ? value : invalid_value);
         }
-    }
-}
-
-template <typename scalar_t>
-__global__ void SMM_AmV_forward_v2_kernel(
-    const scalar_t* __restrict__ attention,
-    const scalar_t* __restrict__ V,
-    const int* __restrict__ index,
-    scalar_t* __restrict__ output,
-    int N,
-    int candidates,
-    int head_dim,
-    int value_rows) {
-    const int batch = blockIdx.y;
-    const int row = blockIdx.x;
-    const int sparse_base = (batch * N + row) * candidates;
-    const int output_base = (batch * N + row) * head_dim;
-
-    for (int d = threadIdx.x; d < head_dim; d += blockDim.x) {
-        float value = 0.0f;
-        for (int candidate = 0; candidate < candidates; ++candidate) {
-            const int value_row = index[sparse_base + candidate];
-            if (value_row >= 0 && value_row < value_rows) {
-                value += smm_to_float(attention[sparse_base + candidate]) *
-                         smm_to_float(V[(batch * value_rows + value_row) * head_dim + d]);
-            }
-        }
-        output[output_base + d] = smm_from_float<scalar_t>(value);
     }
 }
 
@@ -134,36 +110,7 @@ at::Tensor SMM_QmK_forward_cuda_v2(
 
 at::Tensor SMM_AmV_forward_cuda_v2(
     const at::Tensor &attention, const at::Tensor &V, const at::Tensor &index) {
-    TORCH_CHECK(attention.is_cuda() && V.is_cuda() && index.is_cuda(), "attention, V, and index must be CUDA tensors");
-    TORCH_CHECK(attention.is_contiguous() && V.is_contiguous() && index.is_contiguous(), "attention, V, and index must be contiguous");
-    TORCH_CHECK(attention.dim() == 3 && V.dim() == 3 && index.dim() == 3, "attention, V, and index must be rank-3 tensors");
-    TORCH_CHECK(attention.scalar_type() == V.scalar_type(), "attention and V must have the same dtype");
-    TORCH_CHECK(index.scalar_type() == at::kInt, "index must be int32");
-    TORCH_CHECK(attention.sizes() == index.sizes(), "attention and index shapes must match");
-    TORCH_CHECK(attention.size(0) == V.size(0), "batch dimensions must match");
-
-    const int batch = attention.size(0);
-    const int N = attention.size(1);
-    const int candidates = attention.size(2);
-    const int value_rows = V.size(1);
-    const int head_dim = V.size(2);
-    auto output = at::empty({batch, N, head_dim}, V.options());
-    const dim3 grid(N, batch);
-    constexpr int threads = 64;
-
-    if (attention.scalar_type() == at::kFloat) {
-        SMM_AmV_forward_v2_kernel<float><<<grid, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-            attention.data_ptr<float>(), V.data_ptr<float>(), index.data_ptr<int>(), output.data_ptr<float>(),
-            N, candidates, head_dim, value_rows);
-    } else {
-        TORCH_CHECK(attention.scalar_type() == at::kHalf, "optimized AmV supports float32 and float16 only");
-        SMM_AmV_forward_v2_kernel<__half><<<grid, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-            reinterpret_cast<const __half*>(attention.data_ptr<at::Half>()),
-            reinterpret_cast<const __half*>(V.data_ptr<at::Half>()),
-            index.data_ptr<int>(), reinterpret_cast<__half*>(output.data_ptr<at::Half>()),
-            N, candidates, head_dim, value_rows);
-    }
-    return output;
+    return iet_av_forward(attention, V, index, 0);
 }
 
 // Scatter a candidate-weighted dense row into the indexed dense matrix.  A
@@ -225,25 +172,17 @@ std::vector<at::Tensor> SMM_QmK_backward_cuda_v2(
     const int candidates = index.size(2);
     const int head_dim = Q.size(2);
     const int key_rows = K_mat.size(1);
-    auto grad_Q = at::empty_like(Q);
+    auto grad_Q = iet_av_forward(grad_output, K_mat, index, 0);
     auto grad_K_accum = at::zeros({batch, key_rows, head_dim}, Q.options().dtype(torch::kFloat32));
     const dim3 grid(N, batch);
-    constexpr int av_threads = 64;
     constexpr int scatter_threads = 256;
 
     if (Q.scalar_type() == at::kFloat) {
-        SMM_AmV_forward_v2_kernel<float><<<grid, av_threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-            grad_output.data_ptr<float>(), K_mat.data_ptr<float>(), index.data_ptr<int>(), grad_Q.data_ptr<float>(),
-            N, candidates, head_dim, key_rows);
         SMM_scatter_rows_backward_v2_kernel<float><<<grid, scatter_threads, 0, at::cuda::getCurrentCUDAStream()>>>(
             grad_output.data_ptr<float>(), Q.data_ptr<float>(), index.data_ptr<int>(), grad_K_accum.data_ptr<float>(),
             N, candidates, head_dim, key_rows);
     } else {
         TORCH_CHECK(Q.scalar_type() == at::kHalf, "optimized QmK backward supports float32 and float16 only");
-        SMM_AmV_forward_v2_kernel<__half><<<grid, av_threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-            reinterpret_cast<const __half*>(grad_output.data_ptr<at::Half>()),
-            reinterpret_cast<const __half*>(K_mat.data_ptr<at::Half>()), index.data_ptr<int>(),
-            reinterpret_cast<__half*>(grad_Q.data_ptr<at::Half>()), N, candidates, head_dim, key_rows);
         SMM_scatter_rows_backward_v2_kernel<__half><<<grid, scatter_threads, 0, at::cuda::getCurrentCUDAStream()>>>(
             reinterpret_cast<const __half*>(grad_output.data_ptr<at::Half>()),
             reinterpret_cast<const __half*>(Q.data_ptr<at::Half>()), index.data_ptr<int>(),
@@ -337,6 +276,12 @@ std::vector<at::Tensor> SMM_AmV_backward_cuda(
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("IET_AmV_forward_cuda", &iet_av_forward,
+          "Sparse AV with token-major output (CUDA)");
+    m.def("IET_cascade_multiply_add_cuda", &IET_cascade_multiply_add_cuda,
+          "In-place cascade multiply and epsilon addition with separate rounding (CUDA)");
+    m.def("IET_propagate_candidates_cuda", &IET_propagate_candidates_cuda,
+          "Fused second-hop candidate lookup and deduplication (CUDA)");
     // Keep stable Python API names while passing natural-layout K.
     m.def("SMM_QmK_forward_cuda", &SMM_QmK_forward_cuda,
           "Optimized sparse Q @ K forward (CUDA)");

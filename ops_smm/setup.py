@@ -13,13 +13,14 @@ os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.9")
 
 setup(
     name="smm_cuda",
-    version="0.2.0",
-    description="Optimized sparse QK/AV CUDA kernels with training backward",
+    version="0.3.0",
+    description="IET sparse attention and candidate propagation CUDA kernels",
     ext_modules=[
         CUDAExtension(
             name="smm_cuda",
             sources=[str(ROOT / "src" / "smm_cuda_v2.cu")],
             include_dirs=[str(ROOT / "src")],
+            depends=[str(ROOT / "src" / name) for name in ("iet_inference.cuh", "iet_neighbors.cuh")],
             extra_compile_args={
                 "cxx": ["-O3"],
                 "nvcc": ["-O3", "-lineinfo"],

@@ -35,6 +35,7 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
 1. **Create conda environment and install dependencies:**
    ```bash
    git clone https://github.com/CVL-UESTC/IET.git
+   cd IET
   
    conda create -n IET python=3.11
    conda activate IET
@@ -49,6 +50,9 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
    ./make.sh
    cd ..
    ```
+
+   Rebuild this extension after updating IET. The model uses it for candidate
+   propagation, sparse AV, and the cascaded attention update.
 
 3. **Install [Neighborhood Attention](https://natten.org/install/):**
 
@@ -118,6 +122,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --npro
 
 ### Testing Commands
 - Refer to the testing configuration files in `./options/test` folder for detailed settings.
+- The test runner disables cuDNN benchmarking so timing-based algorithm selection does not affect metric comparisons on mixed image sizes.
 - IET (Classical Image Super-Resolution)
 - **We have now integrated the patchwise_testing strategy into basicsr/models/iet_model.py. This update allows for successful inference on RTX 4090 GPUs without running into memory issues.**
 ```bash
