@@ -166,13 +166,16 @@ This code is built on [BasicSR](https://github.com/XPixelGroup/BasicSR), [ATD](h
 
 ## <a name="citation"></a> 📚 Citation
 ```bash
-@misc{meng2026iet,
-      title={From Local Windows to Adaptive Candidates via Individualized Exploratory: Rethinking Attention for Image Super-Resolution}, 
-      author={Chunyu Meng and Wei Long and Shuhang Gu},
-      year={2026},
-      eprint={2601.08341},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2601.08341}, 
+@inproceedings{meng2026iet,
+  title     = {From Local Windows to Adaptive Candidates via Individualized Exploratory: Rethinking Attention for Image Super-Resolution},
+  author    = {Meng, Chunyu and Long, Wei and Gu, Shuhang},
+  booktitle = {Computer Vision -- ECCV 2026},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {17037},
+  pages     = {1--18},
+  year      = {2026},
+  publisher = {Springer},
+  address   = {Cham},
+  doi       = {10.1007/978-3-032-37467-7_1}
 }
 ```
