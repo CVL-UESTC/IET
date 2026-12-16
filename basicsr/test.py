@@ -4,7 +4,7 @@ import os
 from os import path as osp
 import sys
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from basicsr.data import build_dataloader, build_dataset
 from basicsr.models import build_model
@@ -14,7 +14,9 @@ from basicsr.utils.options import dict2str, parse_options
 
 def test_pipeline(root_path):
     # parse options, set distributed setting, set ramdom seed
-    opt, _ = parse_options(root_path, is_train=False)
+    opt, args = parse_options(root_path, is_train=False)
+    if opt['num_gpu'] == 0 and args.cpu_threads is not None:
+        torch.set_num_threads(args.cpu_threads)
 
     # Benchmark-based algorithm choices can vary across runs on mixed image sizes.
     torch.backends.cudnn.benchmark = False
@@ -25,6 +27,8 @@ def test_pipeline(root_path):
     logger = get_root_logger(logger_name='basicsr', log_level=logging.INFO, log_file=log_file)
     logger.info(get_env_info())
     logger.info(dict2str(opt))
+    if opt['num_gpu'] == 0:
+        logger.info(f'CPU inference with {torch.get_num_threads()} threads')
 
     # create test dataset and dataloader
     test_loaders = []

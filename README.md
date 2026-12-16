@@ -19,8 +19,10 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
 1. [Environment](#environment)
 1. [Installation](#installation)
 1. [Inference](#inference)
+   - [CPU inference](#cpu-inference)
 1. [Training](#training)
 1. [Testing](#testing)
+   - [CPU testing](#cpu-testing)
 1. [Results](#results)
 1. [Visual Results](#visual-results)
 1. [Visualization of Attention Distributions](#visualization-of-attention-distributions)
@@ -32,6 +34,8 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
 - PyTorch 2.5.0
 
 ## <a name="installation"></a> ⚙️ Installation
+For CPU inference, follow [CPU setup](#cpu-setup). The steps below cover the CUDA backend.
+
 1. **Create conda environment and install dependencies:**
    ```bash
    git clone https://github.com/CVL-UESTC/IET.git
@@ -63,8 +67,28 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
    pip install natten-0.17.5+torch250cu121-cp311-cp311-linux_x86_64.whl
    ```
 
+### CPU setup
+
+Use Linux with a C++17 compiler and OpenMP. The CPU backend supports inference
+and evaluation without NATTEN or `ops_smm`. From the repository root, run the
+following commands in your Python environment. Build the extension on the
+target machine because it uses the local CPU's instruction set.
+
+```bash
+python -m pip install -r requirements.txt
+(cd ops_cpu && python setup.py build_ext --inplace)
+python -m unittest ops_cpu.test_correctness ops_cpu.test_cli
+```
+
+Download the [pretrained models](#pretrained-models) and put the weights in
+`experiments/pretrained_models/`. For example, Classical ×2 uses
+`experiments/pretrained_models/IET-SR-classical-x2.pth`.
+
 ## <a name="inference"></a> 🔧 Inference
-Using ```inference.py``` for fast inference on single image or multiple images within the same folder.
+Run `inference.py` on one image or a directory. By default, the script uses CUDA
+when available and otherwise selects CPU. See [CPU setup](#cpu-setup) before
+running on CPU.
+
 ```bash
 # For classical SR
 python inference.py -i inference_image.png -o results/test/ --scale 4 --task classical
@@ -74,8 +98,30 @@ python inference.py -i inference_images/ -o results/test/ --scale 4 --task class
 python inference.py -i inference_image.png -o results/test/ --scale 4 --task lightweight
 python inference.py -i inference_images/ -o results/test/ --scale 4 --task lightweight
 ```
-The IET SR model processes the image ```inference_image.png``` or images within the ```inference_images/``` directory. The results will be saved in the ```results/test/``` directory.
 
+### CPU inference
+
+After [building the CPU extension](#cpu-setup), use `--device cpu` to run on
+CPU even when a GPU is available. The optional `--cpu-threads` sets the thread
+count for this process. Omit it to use the PyTorch default.
+
+```bash
+# Upscale a single image with Classical ×2
+python inference.py --device cpu --cpu-threads 16 --task classical --scale 2 -i inference_image.png
+
+# Upscale a directory with Lightweight ×4
+python inference.py --device cpu --cpu-threads 16 --task lightweight --scale 4 -i inference_images/ -o results/cpu/batch/
+```
+
+Choose `--task classical` or `--task lightweight` and `--scale 2`, `3`, or `4`
+to match the downloaded checkpoint. The default output directory is
+`results/cpu/inference/` on CPU and `results/test/` on CUDA. Use `-o` to
+choose another directory.
+
+For the Python API, use FP32 inputs and weights, `model.eval()`, and
+`torch.inference_mode()` or `torch.no_grad()`. CPU attention computes in
+FP32 and stores the dense probabilities passed between layers in scaled
+FP16. CPU and CUDA outputs may differ slightly.
 
 ## <a name="training"></a> 🔩 Training
 ### Data Preparation
@@ -138,6 +184,20 @@ python basicsr/test.py -opt options/test/102_IET_light_SRx3_finetune.yml
 python basicsr/test.py -opt options/test/103_IET_light_SRx4_finetune.yml
 ```
 
+### CPU testing
+
+After [CPU setup](#cpu-setup) and [test data preparation](#testing), run the
+same test YAML with `--device cpu`. This overrides `num_gpu` for the current
+run. Without `--device`, the test runner follows the YAML configuration.
+
+```bash
+# Evaluate Classical ×2 on Set5, Set14, BSD100, Urban100 and Manga109
+python basicsr/test.py -opt options/test/001_IET_SRx2_scratch.yml --device cpu --cpu-threads 16
+```
+
+The same flags work with the other Classical and Lightweight test commands
+above. CPU logs and images go to `results/cpu/<experiment name>/` so existing
+CUDA results stay in place.
 
 ## <a name="results"></a> 📈 Results
 - Classical Image Super-Resolution

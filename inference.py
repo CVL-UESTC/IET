@@ -7,6 +7,7 @@ from PIL import Image
 from torchvision import transforms
 
 from basicsr.archs.iet_arch import IET
+from basicsr.utils.options import add_inference_args, resolve_inference_device
 
 
 model_path = {
@@ -73,7 +74,8 @@ model_config = {
 def get_parser(**parser_kwargs):
     parser = argparse.ArgumentParser(**parser_kwargs)
     parser.add_argument("-i", "--in_path", type=str, default="datasets/TestDataSR/LR/LRBI/Urban100/x2/img_010.png", help="Input image or directory path.")
-    parser.add_argument("-o", "--out_path", type=str, default="results/test/", help="Output directory path.")
+    parser.add_argument("-o", "--out_path", type=str, help="Output directory path.")
+    add_inference_args(parser, default_device='auto')
     parser.add_argument("--scale", type=int, default=2, help="Scale factor for SR.")
     parser.add_argument(
             "--task",
@@ -83,7 +85,9 @@ def get_parser(**parser_kwargs):
             help="Task for the model. classical: for classical SR models. lightweight: for lightweight models."
             )
     args = parser.parse_args()
-
+    args.device = resolve_inference_device(parser, args)
+    if args.out_path is None:
+        args.out_path = 'results/cpu/inference/' if args.device == 'cpu' else 'results/test/'
     return args
 
 
@@ -102,7 +106,11 @@ def process_image(image_input_path, image_output_path, model, device):
 
 def main():
     args = get_parser()
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.device(args.device)
+    if device.type == 'cpu':
+        if args.cpu_threads is not None:
+            torch.set_num_threads(args.cpu_threads)
+        print(f'CPU inference with {torch.get_num_threads()} threads')
 
     model = IET(upscale=args.scale, **model_config[args.task])
 

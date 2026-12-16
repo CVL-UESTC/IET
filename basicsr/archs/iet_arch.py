@@ -13,11 +13,10 @@ import torch.utils.checkpoint as checkpoint
 import torch.nn.functional as F
 from basicsr.archs.arch_util import to_2tuple, trunc_normal_
 from fairscale.nn import checkpoint_wrapper
-from natten.functional import libnatten, na2d_av
+from basicsr.archs.iet_cpu import cpu_attention, cpu_dwconv, cpu_ffn, cpu_transformer_layer
 from torch.autograd import Function
 from torch.autograd.function import once_differentiable
 from basicsr.utils.registry import ARCH_REGISTRY
-import smm_cuda
 
 class SMM_QmK(Function):
     """
@@ -51,6 +50,7 @@ class SMM_QmK(Function):
         ctx.save_for_backward(A, B, index)
 
         # Call the custom CUDA forward function for sparse matrix multiplication
+        import smm_cuda
         return smm_cuda.SMM_QmK_forward_cuda(A.contiguous(), B.contiguous(), index.contiguous())
 
     @staticmethod
@@ -70,6 +70,7 @@ class SMM_QmK(Function):
         A, B, index = ctx.saved_tensors
 
         # Compute gradients using the custom CUDA backward function
+        import smm_cuda
         grad_A, grad_B = smm_cuda.SMM_QmK_backward_cuda(
             grad_output.contiguous(), A.contiguous(), B.contiguous(), index.contiguous()
         )
@@ -109,6 +110,7 @@ class SMM_AmV(Function):
         ctx.save_for_backward(A, B, index)
 
         # Call the custom CUDA forward function
+        import smm_cuda
         return smm_cuda.SMM_AmV_forward_cuda(A.contiguous(), B.contiguous(), index.contiguous())
 
     @staticmethod
@@ -128,6 +130,7 @@ class SMM_AmV(Function):
         A, B, index = ctx.saved_tensors
 
         # Compute gradients using the custom CUDA backward function
+        import smm_cuda
         grad_A, grad_B = smm_cuda.SMM_AmV_backward_cuda(
             grad_output.contiguous(), A.contiguous(), B.contiguous(), index.contiguous()
         )
@@ -145,6 +148,8 @@ class dwconv(nn.Module):
         self.hidden_features = hidden_features
 
     def forward(self,x,x_size):
+        if x.device.type == 'cpu' and not torch.is_grad_enabled() and not self.training:
+            return cpu_dwconv(self, x, x_size)
         x = x.transpose(1, 2).view(x.shape[0], self.hidden_features, x_size[0], x_size[1]).contiguous()  # b Ph*Pw c
         x = self.depthwise_conv(x)
         x = x.flatten(2).transpose(1, 2).contiguous()
@@ -165,6 +170,8 @@ class ConvFFN(nn.Module):
         self.hidden_features = hidden_features
 
     def forward(self, x, x_size):
+        if x.device.type == 'cpu' and not torch.is_grad_enabled() and not self.training:
+            return cpu_ffn(x, x_size, self.fc1, self.dwconv, self.fc2)
         x = self.fc1(x)
         x = self.act(x)
         x = x + self.dwconv(x, x_size)
@@ -198,6 +205,8 @@ class ConvFFN_sim(nn.Module):
         x = x + self.dwconv0(x, x_size)
         x = x.view(b, self.num_heads, n, -1).permute(0, 2, 1, 3).reshape(b, n, -1)
 
+        if x.device.type == 'cpu' and not torch.is_grad_enabled() and not self.training:
+            return cpu_ffn(x, x_size, self.fc1, self.dwconv1, self.fc2)
         x = self.fc1(x)
         x = self.act(x)
         x = x + self.dwconv1(x, x_size)
@@ -281,6 +290,7 @@ class PackedNeighborhoodQK(Function):
 
     @staticmethod
     def forward(ctx, query, key, local_range, sparse_range, dilation):
+        from natten.functional import libnatten
         query, key = query.contiguous(), key.contiguous()
         local_width = local_range ** 2
         attention = query.new_empty((*query.shape[:-1], local_width + sparse_range ** 2))
@@ -303,6 +313,7 @@ class PackedNeighborhoodQK(Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad_attention):
+        from natten.functional import libnatten
         query, key = ctx.saved_tensors
         grad_attention = grad_attention.contiguous()
         grad_query, grad_key = torch.empty_like(query), torch.empty_like(key)
@@ -395,6 +406,10 @@ class IEA(nn.Module):
             rpi: Relative position index
             mask (0/-inf):  Mask with shape of (num_windows, Wh*Ww, Wh*Ww) or None
         """
+        if qkv.device.type == 'cpu':
+            return cpu_attention(self, qkv, v_lepe, params, x_size)
+        import smm_cuda
+        from natten.functional import na2d_av
         b, n, c3 = qkv.shape
         c = c3 // 3
         h, w = x_size
@@ -630,6 +645,8 @@ class IETTransformerLayer(nn.Module):
 
 
     def forward(self, x, x_size, params):
+        if x.device.type == 'cpu':
+            return cpu_transformer_layer(self, x, x_size, params)
         shortcut = x
         x = self.norm1(x)
         qkv = self.wqkv(x)
@@ -1015,6 +1032,8 @@ class PatchUnEmbed(nn.Module):
         self.embed_dim = embed_dim
 
     def forward(self, x, x_size):
+        if x.device.type == 'cpu':
+            return x.view(x.shape[0], *x_size, self.embed_dim).permute(0, 3, 1, 2)
         x = x.transpose(1, 2).view(x.shape[0], self.embed_dim, x_size[0], x_size[1])  # b Ph*Pw c
         return x
 
@@ -1268,13 +1287,7 @@ class IET(nn.Module):
 
         self.apply(self._init_weights)
 
-        if self.training:
-            self.params = {
-                'idx_dense': get_local_indices(img_size, img_size, self.local_range, 1, 'cuda'),
-                'idx_sparse': get_local_indices(img_size, img_size, sparse_range, self.dilation, 'cuda'),
-                'idx': None,
-            }
-            self.params['mask'] = batched_isin(self.params['idx_sparse'], self.params['idx_dense'])
+        self.params = None
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -1302,6 +1315,8 @@ class IET(nn.Module):
         for layer in self.layers:
             x = layer(x, x_size, params)
 
+        if x.device.type == 'cpu':
+            params.clear()
         x = self.norm(x)  # b seq_len c
         x = self.patch_unembed(x, x_size)
 
@@ -1314,6 +1329,11 @@ class IET(nn.Module):
         mod = self.sparse_range * self.dilation
         if self.training:
             mod = max(mod, self.img_size)
+        # Repeated reflection also covers thumbnails shorter than half a window.
+        if x.device.type == 'cpu':
+            for axis in (2, 3):
+                while 0 < x.size(axis) * 2 < mod:
+                    x = torch.cat([x, x.flip(axis)], axis)
         if h_ori < mod:
             x = torch.cat([x, torch.flip(x, [2])], 2)[:, :, :mod, :]
             h = mod
@@ -1328,8 +1348,12 @@ class IET(nn.Module):
         self.mean = self.mean.type_as(x)
         x = (x - self.mean) * self.img_range
 
-        # idx = int(w * int(h * h_ratio) + w * w_ratio)
-        if not self.training:
+        if x.device.type == 'cpu':
+            if self.training or torch.is_grad_enabled() or x.dtype != torch.float32:
+                raise RuntimeError('IET on CPU requires FP32, eval() and torch.no_grad() or inference_mode()')
+            x = x.contiguous(memory_format=torch.channels_last)
+            params = {}
+        elif not self.training or self.params is None or self.params['idx_dense'].device != x.device:
             idx_dense = get_local_indices(h, w, self.local_range, 1, x.device)
             idx_sparse = get_local_indices(h, w, self.sparse_range, self.dilation, x.device)
             params = {
@@ -1338,6 +1362,8 @@ class IET(nn.Module):
                 'idx': None,
                     }
             params['mask'] = batched_isin(params['idx_sparse'], params['idx_dense'])
+            if self.training:
+                self.params = params
         else:
             params = self.params
 

@@ -96,6 +96,22 @@ def _postprocess_yml_value(value):
     return value
 
 
+def add_inference_args(parser, *, default_device):
+    default_help = 'Use CUDA when available.' if default_device == 'auto' else 'Follow num_gpu in the test YAML.'
+    parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default=default_device,
+                        help=f'Select the inference device. Default: {default_help}')
+    parser.add_argument('--cpu-threads', type=int, metavar='N',
+                        help='Number of CPU inference threads. Defaults to the PyTorch setting.')
+
+
+def resolve_inference_device(parser, args):
+    if args.cpu_threads is not None and args.cpu_threads < 1:
+        parser.error('--cpu-threads must be a positive integer')
+    if args.device == 'auto':
+        return 'cuda' if torch.cuda.is_available() else 'cpu'
+    return args.device
+
+
 def parse_options(root_path, is_train=True):
     parser = argparse.ArgumentParser()
     # parser.add_argument('-opt', type=str, required=True, help='Path to option YAML file.')
@@ -108,7 +124,13 @@ def parse_options(root_path, is_train=True):
     parser.add_argument('--local_rank', type=int, default=0)
     parser.add_argument(
         '--force_yml', nargs='+', default=None, help='Force to update yml files. Examples: train:ema_decay=0.999')
+    if not is_train:
+        add_inference_args(parser, default_device=None)
     args = parser.parse_args()
+    if not is_train:
+        device = resolve_inference_device(parser, args)
+        if device == 'cpu' and args.launcher != 'none':
+            parser.error('CPU testing uses a single process. Omit --launcher or use --launcher none.')
     # print(args.opt)
     # parse yml to dict
     opt = yaml_load(args.opt)
@@ -153,8 +175,13 @@ def parse_options(root_path, is_train=True):
     if args.debug and not opt['name'].startswith('debug'):
         opt['name'] = 'debug_' + opt['name']
 
+    # An explicit test device takes precedence over the YAML and --force_yml.
+    if not is_train and device == 'cpu':
+        opt['num_gpu'] = 0
     if opt['num_gpu'] == 'auto':
         opt['num_gpu'] = torch.cuda.device_count()
+    if not is_train and device == 'cuda' and opt['num_gpu'] == 0:
+        opt['num_gpu'] = 1
 
     # datasets
     for phase, dataset in opt['datasets'].items():
@@ -189,6 +216,8 @@ def parse_options(root_path, is_train=True):
             opt['logger']['save_checkpoint_freq'] = 8
     else:  # test
         results_root = osp.join(root_path, 'results', opt['name'])
+        if opt['num_gpu'] == 0:
+            results_root = osp.join(root_path, 'results', 'cpu', opt['name'])
         opt['path']['results_root'] = results_root
         opt['path']['log'] = results_root
         opt['path']['visualization'] = osp.join(results_root, 'visualization')
