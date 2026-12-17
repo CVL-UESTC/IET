@@ -1,6 +1,6 @@
 fairscale
 lmdb
-muon-optimizer
+muon-optimizer @ git+https://github.com/KellerJordan/Muon.git@f98f1cacc0263b04290753e32be8d498c1efc806
 numpy>=1.17
 opencv-python
 pillow
