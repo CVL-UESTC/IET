@@ -114,17 +114,23 @@ on CPU and `results/test/` on CUDA.
 
 ### Training Commands
 - Refer to the training configuration files in `./options/train` folder for detailed settings.
+- Both models validate and save checkpoints every 20,000 iterations during ×2 training from scratch and every 5,000 iterations during fine-tuning.
+- For ×2 fine-tuning, replace the checkpoint path in the command with your own ×2 weights or use the [pretrained models](#pretrained-models).
 - IET (Classical Image Super-Resolution)
 ```bash
 # training dataset: DF2K
 
-# ×2 scratch, input size = 64×64, 500k iterations
+# ×2 from scratch, 58×58 LR patches, 400k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/000_IET_SRx2_scratch.yml --launcher pytorch
 
-# ×3 finetune, input size = 64×64, 250k iterations
+# ×2 fine-tuning, 82×82 LR patches, 250k iterations
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145 basicsr/train.py -opt options/train/001_IET_SRx2_finetune.yml --launcher pytorch \
+  --force_yml path:pretrain_network_g=experiments/pretrained_models/IET-SR-classical-x2.pth
+
+# ×3 fine-tuning, 82×82 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/002_IET_SRx3_finetune.yml --launcher pytorch
 
-# ×4 finetune, input size = 64×64, 250k iterations
+# ×4 fine-tuning, 56×56 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/003_IET_SRx4_finetune.yml --launcher pytorch
 ```
 
@@ -132,13 +138,17 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-en
 ```bash
 # training dataset: DIV2K
 
-# ×2 scratch, input size = 64×64, 500k iterations
-CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --nproc_per_node=4 --master_port=1145  basicsr/train.py -opt options/train/101_IET_light_SRx2_scratch.yml --launcher pytorch
+# ×2 from scratch, 78×78 LR patches, 400k iterations
+CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --nproc_per_node=4 --master_port=1145  basicsr/train.py -opt options/train/100_IET_light_SRx2_scratch.yml --launcher pytorch
 
-# ×3 finetune, input size = 64×64, 250k iterations
+# ×2 fine-tuning, 99×99 LR patches, 120k iterations
+CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --nproc_per_node=4 --master_port=1145 basicsr/train.py -opt options/train/101_IET_light_SRx2_finetune.yml --launcher pytorch \
+  --force_yml path:pretrain_network_g=experiments/pretrained_models/IET-SR-light-x2.pth
+
+# ×3 fine-tuning, 78×78 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --nproc_per_node=4 --master_port=1145  basicsr/train.py -opt options/train/102_IET_light_SRx3_finetune.yml --launcher pytorch
 
-# ×4 finetune, input size = 64×64, 250k iterations
+# ×4 fine-tuning, 78×78 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3 python -m torch.distributed.launch --use-env --nproc_per_node=4 --master_port=1145  basicsr/train.py -opt options/train/103_IET_light_SRx4_finetune.yml --launcher pytorch
 ```
 

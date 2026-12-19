@@ -116,7 +116,7 @@ def parse_options(root_path, is_train=True):
     parser = argparse.ArgumentParser()
     # parser.add_argument('-opt', type=str, required=True, help='Path to option YAML file.')
     parser.add_argument('-opt', type=str, help='Path to option YAML file.',
-                        # default='options/train/101_IET_light_SRx2_scratch.yml')
+                        # default='options/train/100_IET_light_SRx2_scratch.yml')
                         default='options/test/101_IET_light_SRx2_scratch.yml')
     parser.add_argument('--launcher', choices=['none', 'pytorch', 'slurm'], default='none', help='job launcher')
     parser.add_argument('--auto_resume', action='store_true')

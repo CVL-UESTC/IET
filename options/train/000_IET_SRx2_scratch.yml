@@ -125,7 +125,7 @@ train:
 
 # validation settings
 val:
-  val_freq: 10000
+  val_freq: 20000
   save_img: false
 
   metrics:
@@ -142,7 +142,7 @@ val:
 # logging settings
 logger:
   print_freq: 200
-  save_checkpoint_freq: !!float 1e4
+  save_checkpoint_freq: !!float 2e4
   use_tb_logger: true
   wandb:
     project: ~
