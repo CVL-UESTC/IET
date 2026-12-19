@@ -129,7 +129,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-en
 # ×3 fine-tuning, 82×82 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/002_IET_SRx3_finetune.yml --launcher pytorch
 
-# ×4 fine-tuning, 56×56 LR patches, 250k iterations
+# ×4 fine-tuning, 82×82 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/003_IET_SRx4_finetune.yml --launcher pytorch
 ```
 
