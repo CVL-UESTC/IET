@@ -115,7 +115,7 @@ on CPU and `results/test/` on CUDA.
 ### Training Commands
 - Refer to the training configuration files in `./options/train` folder for detailed settings.
 - Both models validate and save checkpoints every 20,000 iterations during ×2 training from scratch and every 5,000 iterations during fine-tuning.
-- For ×2 fine-tuning, use the [pretrained models](#pretrained-models) or your own ×2 weights. To change the checkpoint, edit `path.pretrain_network_g` in the [IET-light YAML](options/train/101_IET_light_SRx2_finetune.yml) or the `--force_yml` argument in the Classical command.
+- For ×2 fine-tuning, use the [pretrained models](#pretrained-models) or set `path.pretrain_network_g` to your own checkpoint in the [Classical YAML](options/train/001_IET_SRx2_finetune.yml) or [IET-light YAML](options/train/101_IET_light_SRx2_finetune.yml).
 - IET (Classical Image Super-Resolution)
 ```bash
 # training dataset: DF2K
@@ -124,8 +124,7 @@ on CPU and `results/test/` on CUDA.
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/000_IET_SRx2_scratch.yml --launcher pytorch
 
 # ×2 fine-tuning, 82×82 LR patches, 250k iterations
-CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145 basicsr/train.py -opt options/train/001_IET_SRx2_finetune.yml --launcher pytorch \
-  --force_yml path:pretrain_network_g=experiments/pretrained_models/IET-SR-classical-x2.pth
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145 basicsr/train.py -opt options/train/001_IET_SRx2_finetune.yml --launcher pytorch
 
 # ×3 fine-tuning, 82×82 LR patches, 250k iterations
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --use-env --nproc_per_node=8 --master_port=1145  basicsr/train.py -opt options/train/002_IET_SRx3_finetune.yml --launcher pytorch
