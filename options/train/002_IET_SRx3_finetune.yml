@@ -111,10 +111,10 @@ train:
 
   scheduler:
     type: MultiStepLR
-    milestones: [50000, 70000, 90000, 95000]
+    milestones: [100000]
     gamma: 0.5
 
-  total_iter: 250000
+  total_iter: 150000
   warmup_iter: 100
 
   # losses
