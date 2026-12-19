@@ -32,7 +32,6 @@ By [Chunyu Meng](https://openreview.net/profile?id=%7EChunyu_Meng5), [Wei Long](
 - PyTorch 2.5.0
 
 ## <a name="installation"></a> ⚙️ Installation
-For CPU inference, follow [CPU setup](#cpu-setup). The steps below cover the CUDA backend.
 
 1. **Create conda environment and install dependencies:**
    ```bash
@@ -65,7 +64,7 @@ For CPU inference, follow [CPU setup](#cpu-setup). The steps below cover the CUD
    pip install natten-0.17.5+torch250cu121-cp311-cp311-linux_x86_64.whl
    ```
 
-### CPU setup
+### CPU inference
 
 Use Linux with a C++17 compiler and OpenMP. The CPU backend supports inference
 and evaluation without NATTEN or `ops_smm`. From the repository root, run the
@@ -114,8 +113,6 @@ on CPU and `results/test/` on CUDA.
 
 ### Training Commands
 - Refer to the training configuration files in `./options/train` folder for detailed settings.
-- Both models validate and save checkpoints every 20,000 iterations during ×2 training from scratch and every 5,000 iterations during fine-tuning.
-- For ×2 fine-tuning, use the [pretrained models](#pretrained-models) or set `path.pretrain_network_g` to your own checkpoint in the [Classical YAML](options/train/001_IET_SRx2_finetune.yml) or [IET-light YAML](options/train/101_IET_light_SRx2_finetune.yml).
 - IET (Classical Image Super-Resolution)
 ```bash
 # training dataset: DF2K
